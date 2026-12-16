@@ -78,43 +78,64 @@ instead.
 | `arena-runners`, `interrogate-reviewers` | panels: one seat per model in the group |
 | `arena-cross-judge-pool` | arena's judge: the first model from a vendor other than yours |
 
-`node <scripts>/pstack-magpie.mjs roles` prints the table. An unset role uses `general`; an unset
-panel uses `judgment`, then `general`; an unset `general` is `inherit`: the child runs on the
-model of the agent that starts it. `inherit-parent` and `auto` in a pstack skill also mean inherit.
+`node <scripts>/pstack-magpie.mjs roles` (or MCP tool `magpie-pstack-adapter_roles`) prints the
+table and each role's status. An **unconfigured** role falls back to `general`, an unconfigured
+panel falls back to `judgment` then `general`, and an unconfigured `general` inherits the starting
+agent's model. `inherit-parent` and `auto` in a pstack skill also mean inherit.
 
-### Putting a role on a subagent
+**Disabled or unavailable roles/seats never fall back silently.** If `role <role>` reports a group
+is `[DISABLED]` or a panel seat is `[OFF]`, stop and tell the user which role or seat is
+unavailable instead of substituting another model.
 
-Do both, in this order:
+### Putting a role on a subagent (stable across compaction)
 
-1. **Marker line.** Start every pstack delegate's brief with one line, `pstack:role=<role>`, and
-   for a panel seat `pstack:role=<panel> seat=<n>` (1-based). When the `magpie-pstack-adapter`
-   plugin is on, magpie's gateway reads that line and sends the child's requests to the role's
-   group whatever model the tool used. This is the only way a role reaches a Claude Code subagent,
-   whose `model` takes only `opus`/`sonnet`/`haiku`/`fable`.
-2. **Model field, when the tool takes a magpie model.** Pass the group id from `role <role>`:
+Long subagent runs can compact their conversation history, which drops the opening prompt.
+Therefore **explicit model pinning is primary** whenever the host tool accepts a magpie model, and
+the brief marker is a companion header (primary only where the host cannot pass a magpie model,
+such as Claude Code).
 
-   | host | how |
-   | --- | --- |
-   | Codex | `spawn_agent` with `model: "group/pstack-<role>"`, when Codex lists it (magpie adds its groups to Codex's models); a panel seat names the member model itself |
-   | Pi (pi-subagents) | `model: "magpie/group/pstack-<role>"` |
-   | OpenCode | the agent's model `magpie/group/pstack-<role>` |
-   | Claude Code | omit `model`; the marker routes it. `effort` may carry the role's thinking level |
-   | others | omit it and rely on the marker |
+Run `node <scripts>/pstack-magpie.mjs role <role> --json` (or `magpie-pstack-adapter_role`) first.
+Its `dispatch` object gives the exact values to pass:
 
-   When `role` prints `inherit`, omit the model.
+1. **Pin the model parameter first (survives compaction):**
 
-A panel runs one child per member of its group, each with its own `seat=`. `role <panel> --json`
-lists the members. For the cross-judge pool, pick the first member whose vendor differs from your
-own model's; Fable and the other Claude models are one vendor. If none differs, try `judgment`,
-then `general`; if neither does, skip the judge and say so.
+   | host | normal role (`feature`, `general`, …) | panel seat (`arena-runners`, `interrogate-reviewers`) |
+   | --- | --- | --- |
+   | Pi (`pi-subagents`) | `model: "magpie/group/pstack-<role>:<level>"` (omit `:<level>` if user chose no level; keep at or below the role's ceiling) | `model: "magpie/<member>:<level>"` — pass the seat's concrete member, NOT the panel group, so compaction never drifts to seat 1 |
+   | Codex (`spawn_agent`) | `model: "group/pstack-<role>"` (plus `reasoning_effort` if requested, at or below ceiling) | `model: "<member>"` directly for that seat |
+   | OpenCode | `magpie/group/pstack-<role>` | `magpie/<member>` directly for that seat |
+   | Claude Code (`Agent`) | omit `model` (its schema only accepts `opus`/`sonnet`/`haiku`/`fable`); rely on the marker below. Note: if a Claude Code child compacts its history and drops the opening brief, subsequent turns will revert to Claude Code's own model | same — rely on the marker; keep panel briefs focused so they finish before compaction |
+   | others | omit `model` and rely on the marker | omit `model` and rely on the marker |
 
-A pool (any non-panel role with several models) is not a retry list. magpie tries its members in
-order when one is down or out of quota. Do not switch models yourself after a failure; report it.
+   When `role` reports `inherit`, omit `model`.
 
-Thinking: a role's thinking level (shown by `roles`) is a ceiling. Pass it where the tool takes
-one (`effort`, `reasoning_effort`, `thinking`); the router also sets it on Chat and Responses
-requests. `-fast` in a slug has no equivalent; drop it. A pstack rule that "Opus always runs its
-`-fast` slug" does not apply.
+2. **Put the marker in the delegate brief header:**
+   - **Line 1:** `pstack:role=<role>` (or `pstack:role=<panel> seat=<n>`, 1-based, within `1..N`),
+   - **Or line 2** directly after `Read <absolute path>/worker.md before anything else.` when a
+     playbook requires that line first.
+   - Never bury the marker mid-message or inside a code block — the gateway ignores markers
+     outside lines 1–2 so normal chat/examples never trigger routing.
+
+A panel runs one child per **enabled** seat only after confirming all required seats are healthy.
+Never pass `seat=0` or `seat > N`; the gateway rejects out-of-range or disabled seats rather than
+wrapping around.
+
+For `arena-cross-judge-pool`, pick the first enabled member whose vendor differs from your own
+model's (Fable and the other Claude models are one vendor). If none differs, try `judgment`, then
+`general`; if neither does, skip the judge and say so.
+
+A pool (any non-panel role with several models, e.g. `ui-ux`) falls back in order inside magpie
+when the primary member fails or runs out of quota. Do not manually retry on another model after a
+failure; report it.
+
+### Thinking level is a ceiling
+
+A role's thinking level (`≤high`, `≤xhigh`, …) is an **upper bound**, never a floor:
+- If the user or caller asks for a lower level (e.g. `low`) or turns reasoning off (`off`/`none`),
+  both magpie's group `levels=` and the gateway middleware preserve it unchanged.
+- If the request omits a reasoning level, nothing is injected — the agent/provider default applies.
+- Only requests exceeding the role's ceiling are lowered to the ceiling.
+- `-fast` in a Cursor slug has no equivalent; drop it.
 
 ## setup-pstack
 
@@ -123,13 +144,18 @@ with these changes, and never write that file or any rule file:
 
 - **Detect.** The models are magpie's: `magpie models <agent>` (or `magpie models`) lists every
   `provider/model` and `group/<id>` the agent can use. A Cursor slug is never valid.
-- **Budget.** Apply the budget to each role's thinking level (`large` keeps xhigh, `medium` high,
-  `small` medium), not to a slug.
+- **Budget.** Apply the budget to each role's thinking ceiling (`large` keeps xhigh, `medium`
+  high, `small` medium), not to a slug.
 - **Ask and confirm** with the question tool in the Tools table.
 - **Write.** For each role, `node <scripts>/pstack-magpie.mjs set <role> <m1>[,<m2>…] thinking=<level>`.
-  For a panel, list one model per seat. `unset <role>` removes one. An existing
-  `pstack-models.mdc` / `~/.claude/rules/pstack-models.md` can be brought over with
-  `import-rule <file>`; slugs that aren't magpie models are left unset and named.
+  For a panel, list one model per seat. `unset <role>` removes one.
+- **Migrate an existing rule file safely:**
+  - Preview first (validates all models & levels, shows per-role diffs, writes nothing):
+    `node <scripts>/pstack-magpie.mjs import-rule <file>`
+  - Apply atomically (saves a snapshot and rolls back on mid-way failure; unchanged roles are skipped):
+    `node <scripts>/pstack-magpie.mjs import-rule <file> --apply`
+  - Roll back manually if needed:
+    `node <scripts>/pstack-magpie.mjs restore <snapshot.json>`
 - **Confirm.** The groups sync to the user's other computers with magpie's sync; a new session
   sees them. Codex lists new groups after it restarts.
 - `# defaults:` and `# budget:` lines and the "rerun setup" check in poteto-mode do not apply;
@@ -154,7 +180,7 @@ skip line). `make-bot-ui` is built on Automations and cannot run outside Cursor.
 
 ## Before a workflow
 
-`node <scripts>/pstack-magpie.mjs check <skill>` says whether the skill is in the library and
-given to agents, and whether its executables (`git`, `gh`, `node`, …) are here. `needs:
-delegation` means a subagent tool (Tools table); `structured-question` means a question tool,
-else plain text.
+`node <scripts>/pstack-magpie.mjs check <skill>` checks whether the skill is in the library and
+given to agents, and whether its executables (`git`, `gh`, `node`, …) exist on `PATH` (cross-platform,
+no `sh` needed). It exits non-zero when a check fails. `needs: delegation` means a subagent tool
+(Tools table); `structured-question` means a question tool, else plain text.
