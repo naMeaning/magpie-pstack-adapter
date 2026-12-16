@@ -13,10 +13,10 @@ adapter adds only what magpie lacks:
 | Part | What it does |
 | --- | --- |
 | `pstack-magpie` skill | One host mapping for every agent: Cursor's `Task`, `AskQuestion`, `subagent_type`, model slugs, rule files and paths, mapped for Claude Code, Codex, Pi, OpenCode and others. It replaces upstream `setup-pstack`'s `.mdc` rule with magpie groups. |
-| Model roles as magpie groups | Each pstack role (`feature`, `judgment`, `arena-runners`, …) is a routing group `group/pstack-<role>`. Groups live in magpie's providers, so they sync to every computer and every agent sees them as a model. There is no per-agent config file. |
-| Role router (gateway middleware) | A pstack delegate's brief starts with `pstack:role=<role>` (and `seat=<n>` for a panel). The middleware sends that conversation's requests to the role's group, or to the seat's model. This makes roles work in agents whose subagent tool can't name a magpie model, such as Claude Code's `Agent`. |
-| MCP tools | `magpie-pstack-adapter_roles`, `_role` and `_check`, served to every agent at magpie's `/mcp/magpie/tools`. |
-| `pstack-magpie` CLI | `status`, `roles`, `set`, `unset`, `import-rule`, `check`, `sync`. |
+| Model roles as magpie groups | Each pstack role (`feature`, `judgment`, `arena-runners`, …) is a routing group `group/pstack-<role>`. Groups live in magpie's providers, so they sync to every computer and every agent sees them as a model. Thinking levels are enforced as a **ceiling** via magpie's `levels=` and the middleware. |
+| Role router (gateway middleware) | Reads a delegate header (`pstack:role=<role>`, optionally `seat=<n>`) on line 1 or line 2 (right after `Read <path>/worker.md before anything else.`), routes to the role's group/seat, caps reasoning above the ceiling without ever raising lower/off requests, and explicitly rejects disabled roles/seats or out-of-range seats. |
+| MCP tools | `magpie-pstack-adapter_roles`, `_role` (with per-agent dispatch hints) and `_check`, served to every agent at magpie's `/mcp/magpie/tools`. |
+| `pstack-magpie` CLI | `status`, `roles`, `role`, `set`, `unset`, `import-rule` (validate + diff preview by default, `--apply` atomic with auto-rollback), `restore`, `check` (cross-platform, no `sh` required), `sync` (preserves user/unknown plugin options). |
 
 pstack itself is not copied or changed. Its skills stay byte-for-byte as magpie fetched them.
 
@@ -53,38 +53,56 @@ the CLI in the skill folder:
 
 ```bash
 S=~/.config/magpie/library/skills/pstack-magpie/scripts
-node $S/pstack-magpie.mjs set general deepseek/deepseek-v4-flash thinking=low
-node $S/pstack-magpie.mjs set feature sub2-spark-claude/claude-opus-5-5 thinking=high
-node $S/pstack-magpie.mjs set arena-runners sub2-spark-claude/claude-opus-5-5,sub2spark-gemini/gemini-4-neon,sub2api/gpt-6.2-sol
-node $S/pstack-magpie.mjs import-rule ~/.claude/rules/pstack-models.md   # bring over an existing rule
+node $S/pstack-magpie.mjs set general sub2api/gpt-6.2-sol thinking=high
+node $S/pstack-magpie.mjs set feature sub2api/gpt-6.3-astra thinking=xhigh
+node $S/pstack-magpie.mjs set arena-runners sub2api/gpt-6.3-astra,sub2-spark-claude/claude-opus-5-5,sub2spark-gemini/gemini-4-neon thinking=xhigh
+
+# Preview migrating an existing rule file (validates all lines, shows diff, writes nothing):
+node $S/pstack-magpie.mjs import-rule ~/.claude/rules/pstack-models.md
+# Apply atomically (saves snapshot + auto-rolls back on mid-way failure; unchanged roles skipped):
+node $S/pstack-magpie.mjs import-rule ~/.claude/rules/pstack-models.md --apply
+# Roll back manually from a saved snapshot:
+node $S/pstack-magpie.mjs restore <snapshot.json>
+
 node $S/pstack-magpie.mjs status
 ```
 
-`set` runs `magpie group add pstack-<role> models=… routing=order` and writes the role table into
-the router's options. When you edit a `pstack-*` group in magpie's window instead, run
-`pstack-magpie sync` once.
+`set` creates or updates `group/pstack-<role>` (`routing=order`, `levels=` capped at `thinking`)
+and merges `roles`/`panels`/`thinking`/`unavailable` into the plugin options without wiping
+existing switches (`enabled`, `applyThinking`, `log`, or any custom/future keys). When you edit a
+`pstack-*` group in magpie's window, run `pstack-magpie sync` once.
 
 `ui-ux` is this adapter's own role, for delegates doing UI or UX work; upstream has none.
 
-An unset role uses `general`, an unset panel uses `judgment` then `general`, and an unset
-`general` inherits the model of the agent that starts the delegate, as upstream pstack does.
+An **unconfigured** role uses `general`, an unconfigured panel uses `judgment` then `general`, and
+an unconfigured `general` inherits the model of the agent that starts the delegate. A **disabled**
+group or **off** panel seat never falls back silently — the CLI, MCP tool and gateway all report
+it explicitly.
 
-## How a role reaches a subagent
+## How a role reaches a subagent (and survives compaction)
 
 ```text
-agent spawns a delegate          brief: "pstack:role=feature\n…"
-   │  (any model, e.g. Claude Code's "opus")
+agent spawns a delegate
+  ├─ model param (primary, survives compaction):
+  │    • Pi normal role: magpie/group/pstack-feature[:level]
+  │    • Pi panel seat:  magpie/<member>[:level]  (direct member, never drifts to seat 1)
+  │    • Codex:          group/pstack-feature (or <member> for a seat)
+  └─ brief header (companion, primary for Claude Code):
+       line 1: pstack:role=feature   (or line 2 right after `Read <path>/worker.md before anything else.`)
    ▼
-magpie gateway ── role router ──► group/pstack-feature ──► first member that is up
+magpie gateway ── role router ──► checks enabled/seat range, caps reasoning at ceiling, routes
 ```
 
-The router looks for the marker only in the user text before the model's first reply: the brief.
-A later message that quotes the marker changes nothing. Where the agent's tool takes a magpie
-model (Codex `spawn_agent`, Pi's `subagent`), the skill also tells it to pass the group id, so
-the role holds even with the plugin off.
+- **Header-only matching:** Markers inside code blocks, prose examples, or later turns are ignored.
+  pi-subagents' automatic `Task: ` prefix on line 1 is accepted.
+- **Ceiling semantics:** A role's thinking level is a maximum, never a floor. Lower user levels
+  (e.g. `low`), disabled reasoning (`off`/`none`), and omitted levels are preserved unchanged.
+- **Claude Code note:** Claude Code's `Agent` tool only accepts `opus`/`sonnet`/`haiku`/`fable` in
+  its `model` field, so it relies on the brief header marker. If a long Claude Code child compacts
+  its history and drops the opening brief, subsequent turns will revert to Claude Code's own model.
 
-The router only changes requests that carry a marker. Turn it off with
-`magpie plugin off magpie-pstack-adapter`, or set `"enabled": false` in its options.
+Turn the router off with `magpie plugin off magpie-pstack-adapter`, or set `"enabled": false` in
+its options (preserved across `sync`).
 
 ## Develop
 

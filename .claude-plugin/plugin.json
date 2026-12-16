@@ -1,6 +1,6 @@
 {
   "name": "pstack-magpie",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Run Cursor's pstack skills in every agent magpie manages: a host mapping, model roles as magpie routing groups, and a gateway role router.",
   "author": { "name": "naMeaning" },
   "license": "MIT"

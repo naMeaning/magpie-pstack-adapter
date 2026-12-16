@@ -1,6 +1,6 @@
 {
   "name": "magpie-pstack-adapter",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Cursor's pstack skills in every agent magpie manages: a cross-agent host mapping skill, pstack model roles as synced magpie routing groups, and a gateway middleware that routes each pstack delegate to its role's models.",
   "type": "module",
   "main": "./index.mjs",
