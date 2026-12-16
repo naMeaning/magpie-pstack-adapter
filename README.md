@@ -64,6 +64,8 @@ node $S/pstack-magpie.mjs status
 the router's options. When you edit a `pstack-*` group in magpie's window instead, run
 `pstack-magpie sync` once.
 
+`ui-ux` is this adapter's own role, for delegates doing UI or UX work; upstream has none.
+
 An unset role uses `general`, an unset panel uses `judgment` then `general`, and an unset
 `general` inherits the model of the agent that starts the delegate, as upstream pstack does.
 

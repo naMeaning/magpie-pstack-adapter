@@ -21,6 +21,7 @@ export const ROLES = [
   "judgment",
   "strongest-judgment",
   "swarm-workers",
+  "ui-ux",
   GENERAL_ROLE,
 ];
 

@@ -73,6 +73,7 @@ instead.
 | `judgment` | prose, review and judgment delegates (upstream's "judgment and prose") |
 | `strongest-judgment` | the hardest cross-cutting changes (Fable, in upstream's words) |
 | `swarm-workers` | swarm's default worker |
+| `ui-ux` | not an upstream role: a delegate whose work is UI or UX — components, layout, styling, interaction, visual-parity and UI prototypes. Use it in place of the code role for that delegate |
 | `general` | every other delegate: explorers, investigators, verifiers, helpers, and any unset role |
 | `arena-runners`, `interrogate-reviewers` | panels: one seat per model in the group |
 | `arena-cross-judge-pool` | arena's judge: the first model from a vendor other than yours |
