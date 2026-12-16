@@ -1,0 +1,20 @@
+{
+  "name": "magpie-pstack-adapter",
+  "version": "0.1.0",
+  "description": "Cursor's pstack skills in every agent magpie manages: a cross-agent host mapping skill, pstack model roles as synced magpie routing groups, and a gateway middleware that routes each pstack delegate to its role's models.",
+  "type": "module",
+  "main": "./index.mjs",
+  "bin": { "pstack-magpie": "./skills/pstack-magpie/scripts/pstack-magpie.mjs" },
+  "files": ["index.mjs", "middleware", "skills", ".claude-plugin", "README.md", "LICENSE"],
+  "keywords": ["magpie", "magpie-plugin", "pstack", "skills", "agents", "middleware", "opencode", "opencode-plugin"],
+  "license": "MIT",
+  "author": "naMeaning",
+  "repository": { "type": "git", "url": "git+https://github.com/naMeaning/magpie-pstack-adapter.git" },
+  "homepage": "https://github.com/naMeaning/magpie-pstack-adapter#readme",
+  "engines": { "node": ">=18" },
+  "scripts": { "test": "node --test test/*.test.mjs" },
+  "magpie": {
+    "middleware": "./middleware/role-router.mjs",
+    "options": { "roles": {}, "panels": {}, "thinking": {} }
+  }
+}
